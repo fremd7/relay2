@@ -1,0 +1,17 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "fluid": true,
+  "functions": {
+    "api/gateway.js": {
+      "maxDuration": 300,
+      "supportsCancellation": true
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/:path*",
+      "destination": "/api/gateway?__gateway_path=/:path*"
+    }
+  ]
+}

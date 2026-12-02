@@ -1,0 +1,11 @@
+{
+  "name": "claude-opencode-deepseek-vercel-gateway",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "26.x"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
