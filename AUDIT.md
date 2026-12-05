@@ -48,15 +48,27 @@ Relevant contract details:
 | Test coverage | Replaced obsolete OpenCode-specific tests with offline mocked-Numes gateway tests |
 | Documentation | Updated README setup, deployment, endpoint and compatibility guidance |
 
-## Configuration required
+## Fixed model mapping
 
-Set the Vercel environment variable:
+The gateway uses the Numes model:
 
 ~~~text
-NUMES_MODEL=author/model
+deepseek/deepseek-v4.1-flash:free
 ~~~
 
-Choose a canonical Numes model ID from Numes GET /api/v1/models. The client-facing Claude model aliases do not change; all three existing aliases map to the one NUMES_MODEL value. The Anthropic response retains the alias originally sent by Claude Code.
+The existing Claude Code aliases remain unchanged in the local Anthropic model catalogue and in responses:
+
+| Client model alias | Numes upstream model |
+|---|---|
+| claude-fable-5-2 | deepseek/deepseek-v4.1-flash:free |
+| claude-sonnet-5-5 | deepseek/deepseek-v4.1-flash:free |
+| claude-opus-5-5 | deepseek/deepseek-v4.1-flash:free |
+
+No NUMES_MODEL environment variable is required. The :free qualifier is supported by Numes and routes only to zero-priced endpoints; it does not fall back to paid endpoints.
+
+Before deployment, rotate ACCESS_HEADER_VALUE in api/gateway.js to a new 64-character hexadecimal relay token and configure the same value as the Claude Code custom header x-relay-access.
+
+The Claude Code API key must be a Numes inference key (sk-...). Management keys are not valid for inference routes.
 
 Before deployment, rotate ACCESS_HEADER_VALUE in api/gateway.js to a new 64-character hexadecimal relay token and configure the same value as the Claude Code custom header x-relay-access.
 
@@ -76,16 +88,17 @@ The following checks are represented by the repository's offline test suite:
 - Numes SSE to Anthropic SSE translation, including empty choices usage chunks
 - Suppression of reasoning output
 - Numes 401 and 429 error mapping
-- Missing NUMES_MODEL and invalid request content handling
+- Default fixed DeepSeek free-model mapping without environment variables
+- Invalid request content handling
 - Warm-up and local token-count fallback routes
 
 The tests use mocked Numes responses and do not spend credits.
 
-**CI verification:** GitHub Actions on Node.js 26.13.1 ran the offline test suite and JavaScript syntax checks successfully on the earlier Numes implementation. The subsequent alias-preservation changes add regression tests and must pass a new GitHub Actions run before being treated as verified.
+**CI verification:** GitHub Actions on Node.js 26.13.1 ran the offline test suite and JavaScript syntax checks successfully after the alias-preservation change. The fixed DeepSeek free-model mapping has its own regression test and must also pass the latest run before being treated as verified.
 
 ## Remaining live verification
 
-After configuring NUMES_MODEL and rotating the relay token:
+After rotating the relay token:
 
 1. Run npm test and npm run check using Node.js 26.
 2. Deploy a Vercel Preview.
