@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createGateway } from "../api/gateway.js";
 
 const ACCESS_TOKEN = "a".repeat(64);
-const API_KEY = "sk_test_numes_inference_key";
+const API_KEY = "sk-test_numes_inference_key";
 const MODEL = "openai/gpt-6-luna";
 const SESSION = "session-12345";
 const BASE = "https://gateway.test";
