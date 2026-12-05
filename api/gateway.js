@@ -7,7 +7,7 @@
  *
  * The relay access header is checked before route selection and is never forwarded.
  * The Numes inference key is forwarded only as an Authorization Bearer credential.
- * NUMES_MODEL must contain one canonical Numes author/model identifier.
+ * All existing Claude model aliases route to the fixed Numes DeepSeek V4.1 Flash free model.
  *
  * Reasoning effort is always requested as max. Reasoning content is not returned to
  * the client or replayed as conversation text.
@@ -21,7 +21,7 @@ import { AdapterError, anthropicToNumesRequest, adaptNumesStream, numesToAnthrop
 const FIXED = Object.freeze({
   UPSTREAM_ORIGIN: "https://api.numes.ai",
   UPSTREAM_CHAT_PATH: "/api/v1/chat/completions",
-  UPSTREAM_MODELS_PATH: "/api/v1/models",
+  NUMES_MODEL: "deepseek/deepseek-v4.1-flash:free",
 });
 
 const ACCESS_HEADER_NAME = "x-relay-access";
@@ -52,7 +52,7 @@ const MODELS_PATH = "/v1/models";
 
 // These are the existing Claude Code model aliases. Keep their IDs and display
 // names stable: the client sees these names while the gateway maps each one to
-// the single canonical Numes model configured in NUMES_MODEL.
+// the fixed canonical Numes model in FIXED.NUMES_MODEL.
 const CAPABILITIES = deepFreeze({
   batch: NO,
   citations: NO,
@@ -399,7 +399,9 @@ async function handleMessages(ctx, { fetchImpl }) {
 
   let numesBody;
   try {
-    numesBody = anthropicToNumesRequest(body, { model: process.env.NUMES_MODEL, sessionId });
+    // Preserve the incoming Claude alias for the Anthropic response while forcing
+    // the upstream Numes request to the configured fixed model.
+    numesBody = anthropicToNumesRequest(body, { model: FIXED.NUMES_MODEL, sessionId });
   } catch (error) {
     if (error instanceof AdapterError) throw new GatewayError(error.status, error.type, error.message);
     throw error;
