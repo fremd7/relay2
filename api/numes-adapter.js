@@ -472,48 +472,7 @@ function processStreamPayload(data, state) {
   if (!choice) return output;
   const delta = isObject(choice.delta) ? choice.delta : {};
 
-  const details = Array.isArray(delta.reasoning_details) ? delta.reasoning_details : [];
-  let hasReasoningText = false;
-  for (const detail of details) {
-    if (!isObject(detail)) continue;
-    if ((detail.type === "reasoning.text" || detail.type === "reasoning.summary") && typeof detail.text === "string" && detail.text.length) {
-      hasReasoningText = true;
-      if (state.thinkingBlock === null) {
-        const started = startStreamBlock(state, "thinking");
-        state.thinkingBlock = started.index;
-        output += started.output;
-      }
-      output += sse("content_block_delta", {
-        type: "content_block_delta",
-        index: state.thinkingBlock,
-        delta: { type: "thinking_delta", thinking: detail.text },
-      });
-    }
-    if (detail.type === "reasoning.text" && typeof detail.signature === "string" && detail.signature.length) {
-      if (state.thinkingBlock === null) {
-        const started = startStreamBlock(state, "thinking");
-        state.thinkingBlock = started.index;
-        output += started.output;
-      }
-      output += sse("content_block_delta", {
-        type: "content_block_delta",
-        index: state.thinkingBlock,
-        delta: { type: "signature_delta", signature: detail.signature },
-      });
-    }
-  }
-  if (!hasReasoningText && typeof delta.reasoning === "string" && delta.reasoning.length) {
-    if (state.thinkingBlock === null) {
-      const started = startStreamBlock(state, "thinking");
-      state.thinkingBlock = started.index;
-      output += started.output;
-    }
-    output += sse("content_block_delta", {
-      type: "content_block_delta",
-      index: state.thinkingBlock,
-      delta: { type: "thinking_delta", thinking: delta.reasoning },
-    });
-  }
+  // Reasoning deltas are intentionally consumed but never exposed to the client.
 
   if (typeof delta.content === "string" && delta.content.length) {
     if (state.textBlock === null) {
