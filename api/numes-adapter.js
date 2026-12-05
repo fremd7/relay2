@@ -26,8 +26,14 @@ const AUDIO_FORMATS = new Map([
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 function requireModelId(model) {
-  if (typeof model !== "string" || !MODEL_ID_RE.test(model)) {
-    throw new AdapterError("Set NUMES_MODEL to a canonical Numes model ID from GET /models.");
+  if (typeof model !== "string" || !MODEL_ID_RE.test(model) || model === "openrouter/auto") {
+    throw new AdapterError("Set NUMES_MODEL to a canonical Numes author/model ID from GET /models.");
+  }
+  if (model.split("/")[1].split(":").includes("e2ee")) {
+    throw new AdapterError("Numes encrypted (:e2ee) models require the dedicated encrypted API and are not supported by this Anthropic gateway.");
+  }
+  if (/:nitro$|:floor$/.test(model)) {
+    throw new AdapterError("Numes does not support :nitro or :floor model aliases; use a canonical model ID.");
   }
   return model;
 }
@@ -295,6 +301,7 @@ export function anthropicToNumesRequest(input, options = {}) {
         parameters: tool.input_schema,
       };
       if (typeof tool.description === "string") fn.description = tool.description;
+      if (typeof tool.strict === "boolean") fn.strict = tool.strict;
       return { type: "function", function: fn };
     });
   }
