@@ -270,12 +270,44 @@ export function anthropicToNumesRequest(input, options = {}) {
     }
   }
 
-  for (const message of input.messages) {
-    if (!isObject(message) || (message.role !== "user" && message.role !== "assistant")) {
-      throw new AdapterError("Each message must have role user or assistant.");
+  for (let index = 0; index < input.messages.length; index += 1) {
+    const message = input.messages[index];
+    if (!isObject(message) || typeof message.role !== "string") {
+      throw new AdapterError("Each message must be an object with a role.");
     }
-    if (message.role === "user") convertUserMessage(message, messages);
-    else convertAssistantMessage(message, messages);
+
+    // Numes accepts the OpenAI conversation roles. Anthropic's top-level system
+    // prompt remains supported, and valid role messages supplied by compatible
+    // Claude Code clients are preserved instead of being rejected locally.
+    if (message.role === "user") {
+      convertUserMessage(message, messages);
+    } else if (message.role === "assistant") {
+      convertAssistantMessage(message, messages);
+    } else if (message.role === "system" || message.role === "developer") {
+      const content = messageContentParts(message.content ?? "");
+      if (Array.isArray(content) && content.some((part) => part.type !== "text")) {
+        throw new AdapterError("System and developer messages support text blocks only.");
+      }
+      messages.push({ role: message.role, content: content });
+    } else if (message.role === "tool") {
+      if (typeof message.tool_call_id !== "string" || message.tool_call_id.length === 0) {
+        throw new AdapterError("Tool messages must include tool_call_id.");
+      }
+      const toolMessage = {
+        role: "tool",
+        tool_call_id: message.tool_call_id,
+        content: textOnly(message.content ?? ""),
+      };
+      if (typeof message.name === "string" && message.name.length > 0) {
+        toolMessage.name = message.name;
+      }
+      messages.push(toolMessage);
+    } else {
+      throw new AdapterError(
+        "Unsupported message role at index " + index + ": " + message.role +
+        ". Supported roles are system, developer, user, assistant, and tool.",
+      );
+    }
   }
 
   const request = {
