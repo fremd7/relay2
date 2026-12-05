@@ -64,40 +64,48 @@ test("relay access gate runs before routing or upstream work", async () => {
   assert.equal(calls, 0);
 });
 
-test("GET /v1/models proxies the authenticated Numes catalogue and maps it to Anthropic models", async () => {
-  let seenUrl;
-  let seenHeaders;
-  const handler = makeGateway(async (url, init) => {
-    seenUrl = String(url);
-    seenHeaders = new Headers(init.headers);
-    return Response.json({ data: [numesModel()] });
+test("GET /v1/models preserves the original Claude Code aliases without calling Numes", async () => {
+  let upstreamCalls = 0;
+  const handler = makeGateway(async () => {
+    upstreamCalls += 1;
+    return Response.json({ data: [] });
   });
-  const response = await handler(request("/api/v1/models", { method: "GET", headers: { authorization: `Bearer ${API_KEY}` } }));
+  const response = await handler(request("/api/v1/models", { method: "GET" }));
   assert.equal(response.status, 200);
-  assert.equal(seenUrl, "https://api.numes.ai/api/v1/models");
-  assert.equal(seenHeaders.get("authorization"), `Bearer ${API_KEY}`);
+  assert.match(response.headers.get("cache-control"), /no-store/);
   const result = await response.json();
-  assert.equal(result.data.length, 1);
-  assert.equal(result.data[0].id, MODEL);
-  assert.equal(result.data[0].display_name, "GPT Luna");
-  assert.equal(result.data[0].max_input_tokens, 98304);
-  assert.equal(result.data[0].max_tokens, 32768);
-  assert.equal(result.data[0].capabilities.image_input.supported, true);
-  assert.equal(result.first_id, MODEL);
+  assert.deepEqual(result.data.map((model) => model.id), [
+    "claude-fable-5-2",
+    "claude-sonnet-5-5",
+    "claude-opus-5-5",
+  ]);
+  assert.deepEqual(result.data.map((model) => model.display_name), [
+    "Claude Fable 5.2",
+    "Claude Sonnet 5.5",
+    "Claude Opus 5.5",
+  ]);
+  assert.equal(result.first_id, "claude-fable-5-2");
+  assert.equal(result.last_id, "claude-opus-5-5");
+  assert.equal(result.has_more, false);
+  assert.equal(upstreamCalls, 0, "the alias catalogue is local and stable");
 });
 
-test("GET /v1/models/{id} returns a requested canonical Numes model only", async () => {
-  const handler = makeGateway(async () => Response.json({ data: [numesModel()] }));
-  const response = await handler(request("/v1/models/" + MODEL, {
-    method: "GET",
-    headers: { authorization: `Bearer ${API_KEY}` },
-  }));
-  assert.equal(response.status, 200);
-  assert.equal((await response.json()).id, MODEL);
-  const missing = await handler(request("/v1/models/other/model", {
-    method: "GET",
-    headers: { authorization: `Bearer ${API_KEY}` },
-  }));
+test("GET /v1/models/{id} resolves the original aliases and unknown names return 404", async () => {
+  const handler = makeGateway(async () => {
+    throw new Error("model catalogue requests must not reach Numes");
+  });
+  for (const [id, displayName] of [
+    ["claude-fable-5-2", "Claude Fable 5.2"],
+    ["claude-sonnet-5-5", "Claude Sonnet 5.5"],
+    ["claude-opus-5-5", "Claude Opus 5.5"],
+  ]) {
+    const response = await handler(request("/v1/models/" + id, { method: "GET" }));
+    assert.equal(response.status, 200);
+    const model = await response.json();
+    assert.equal(model.id, id);
+    assert.equal(model.display_name, displayName);
+  }
+  const missing = await handler(request("/v1/models/not-a-model", { method: "GET" }));
   assert.equal(missing.status, 404);
 });
 
