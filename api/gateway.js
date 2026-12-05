@@ -27,14 +27,14 @@
  */
 
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { AdapterError, anthropicToNumesRequest, adaptNumesStream, numesToAnthropicResponse } from "./numes-adapter.js";
 
 /* ============================ 1. FIXED CONFIGURATION ============================ */
 
 const FIXED = Object.freeze({
-  UPSTREAM_ORIGIN: "https://opencode.ai",
-  UPSTREAM_MESSAGES_PATH: "/inference/go/anthropic/v1/messages",
-  MODEL: "deepseek-v4.1-flash",
-  USER_AGENT: "claude-cli/2.1.332 (external, cli)",
+  UPSTREAM_ORIGIN: "https://api.numes.ai",
+  UPSTREAM_CHAT_PATH: "/api/v1/chat/completions",
+  UPSTREAM_MODELS_PATH: "/api/v1/models",
 });
 
 const ACCESS_HEADER_NAME = "x-relay-access";
@@ -122,53 +122,50 @@ const CAPABILITIES = deepFreeze({
   },
 });
 
-const MODEL_CATALOG = deepFreeze(
-  [
-    {
-      id: "claude-fable-5-2",
-      display_name: "Claude Fable 5.2",
-      line: "fable",
-      created_at: "2026-11-09T00:00:00Z",
-    },
-    {
-      id: "claude-sonnet-5-5",
-      display_name: "Claude Sonnet 5.5",
-      line: "sonnet",
-      created_at: "2026-09-28T00:00:00Z",
-    },
-    {
-      id: "claude-opus-5-5",
-      display_name: "Claude Opus 5.5",
-      line: "opus",
-      created_at: "2026-09-22T00:00:00Z",
-    },
-  ].map((model) => ({
+const MODELS_PATH = "/v1/models";
+
+function mapNumesModel(model) {
+  if (!model || typeof model.id !== "string" || !Number.isInteger(model.created)) return null;
+  const supported = new Set(Array.isArray(model.supported_parameters) ? model.supported_parameters : []);
+  const modalities = new Set(model.architecture?.input_modalities ?? []);
+  const outputLimit = model.maximum_output_length
+    ?? model.top_provider?.max_completion_tokens
+    ?? model.context_length;
+  const contextLimit = model.max_input_tokens ?? model.context_length;
+  const efforts = new Set(model.reasoning?.supported_efforts ?? model.supported_efforts ?? []);
+  const effort = {};
+  for (const name of ["low", "medium", "high", "max", "xhigh"]) effort[name] = efforts.has(name) ? YES : NO;
+  effort.supported = supported.has("reasoning") || efforts.size > 0;
+  const capabilities = deepFreeze({
+    batch: NO, citations: NO, code_execution: NO,
+    context_management: { clear_thinking_20251015: NO, clear_tool_uses_20250919: NO, compact_20260112: NO, supported: false },
+    effort,
+    image_input: modalities.has("image") ? YES : NO,
+    pdf_input: modalities.has("file") ? YES : NO,
+    server_tools: { code_execution: NO, supported: false, web_search: NO },
+    structured_outputs: supported.has("structured_outputs") || supported.has("response_format") ? YES : NO,
+    thinking: { supported: effort.supported, types: { adaptive: NO, between_tools: NO, disabled: YES, enabled: effort.supported ? YES : NO } },
+  });
+  return {
     type: "model",
     id: model.id,
-    display_name: model.display_name,
-    created_at: model.created_at,
+    display_name: typeof model.name === "string" ? model.name : model.id,
+    created_at: new Date(model.created * 1000).toISOString(),
     lifecycle: "active",
     deprecated_at: null,
     retires_at: null,
-    line: model.line,
-    max_input_tokens: 1_000_000,
-    // Deliberately conservative client-facing cap; the upstream model supports more.
-    max_tokens: 128_000,
-    capabilities: structuredClone(CAPABILITIES),
-  })),
-);
+    line: model.id.split("/")[0],
+    max_input_tokens: Number.isInteger(contextLimit) ? contextLimit : 0,
+    max_tokens: Number.isInteger(outputLimit) ? outputLimit : 0,
+    capabilities,
+  };
+}
 
-const MODEL_LIST_JSON = JSON.stringify({
-  data: MODEL_CATALOG,
-  has_more: false,
-  first_id: MODEL_CATALOG[0].id,
-  last_id: MODEL_CATALOG[MODEL_CATALOG.length - 1].id,
-});
-
-const MODEL_JSON_BY_ID = new Map(
-  MODEL_CATALOG.map((model) => [model.id, JSON.stringify(model)]),
-);
-const MODELS_PATH = "/v1/models";
+function modelListResponse(payload) {
+  if (!Array.isArray(payload?.data)) throw new GatewayError(502, "api_error", "Numes returned an invalid model catalogue.");
+  const data = payload.data.map(mapNumesModel).filter(Boolean);
+  return { data, has_more: false, first_id: data[0]?.id ?? null, last_id: data[data.length - 1]?.id ?? null };
+}
 
 /* ============================ 3. LIMITS ============================ */
 
@@ -352,43 +349,87 @@ function getOriginalPath(url) {
 /* ============================ 8. ENDPOINT HANDLERS ============================ */
 
 function handleWarmup(ctx) {
-  return new Response(null, {
-    status: 200,
-    headers: {
-      ...SAFE_HEADERS,
-      "x-gateway-request-id": ctx.requestId,
-    },
-  });
+  return new Response(null, { status: 200, headers: { ...SAFE_HEADERS, "x-gateway-request-id": ctx.requestId } });
 }
-
 function handleCountTokens() {
-  // OpenCode Go does not document a compatible Anthropic token-count endpoint.
-  // Claude Code can use its local fallback estimate when this optional route is absent.
   throw new GatewayError(404, "not_found_error", "Token counting is not supported by this gateway.");
 }
-
-function jsonResponse(json, requestId) {
+function jsonResponse(json, requestId, extraHeaders = {}) {
   return new Response(json, {
     status: 200,
-    headers: {
-      ...SAFE_HEADERS,
-      "content-type": "application/json; charset=utf-8",
-      "x-gateway-request-id": requestId,
-    },
+    headers: { ...SAFE_HEADERS, "content-type": "application/json; charset=utf-8", "x-gateway-request-id": requestId, ...extraHeaders },
   });
 }
-
-function handleModels(ctx) {
-  return jsonResponse(MODEL_LIST_JSON, ctx.requestId);
-}
-
-function handleModel(ctx) {
-  const modelId = ctx.path.slice(MODELS_PATH.length + 1);
-  const json = MODEL_JSON_BY_ID.get(modelId);
-  if (json === undefined) {
-    throw new GatewayError(404, "not_found_error", "Model not found.");
+function numesResponseHeaders(headers) {
+  const result = {};
+  for (const name of ["x-request-id", "x-generation-id", "retry-after", "x-affordable-max-tokens"]) {
+    const value = headers.get(name);
+    if (value !== null) result[name] = value;
   }
-  return jsonResponse(json, ctx.requestId);
+  return result;
+}
+function getUpstreamError(status, payload, headers) {
+  const error = isPlainObject(payload?.error) ? payload.error : {};
+  const message = status === 401
+    ? "Numes rejected the API key. Check that it is an active inference key."
+    : (typeof error.message === "string" ? error.message : "Numes request failed.");
+  const type = status === 401 ? "authentication_error"
+    : status === 403 ? "permission_error"
+      : status === 404 ? "not_found_error"
+        : status === 413 ? "request_too_large"
+          : status === 429 ? "rate_limit_error"
+            : status === 408 || status === 504 ? "timeout_error"
+              : status === 400 || status === 415 ? "invalid_request_error"
+                : "api_error";
+  const extraHeaders = {};
+  for (const name of ["retry-after", "x-request-id"]) {
+    const value = headers?.get(name);
+    if (value !== null && value !== undefined) extraHeaders[name] = value;
+  }
+  return new GatewayError(status, type, message, { headers: extraHeaders, note: "Numes returned HTTP " + status });
+}
+async function fetchNumesModels(ctx, fetchImpl) {
+  const key = extractUpstreamKey(ctx.request.headers);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LIMITS.UPSTREAM_START_TIMEOUT_MS);
+  try {
+    const signals = [controller.signal];
+    if (ctx.request.signal) signals.push(ctx.request.signal);
+    const response = await fetchImpl(new URL(FIXED.UPSTREAM_MODELS_PATH, FIXED.UPSTREAM_ORIGIN), {
+      method: "GET",
+      headers: { authorization: "Bearer " + key, accept: "application/json" },
+      redirect: "manual", cache: "no-store", signal: AbortSignal.any(signals),
+    });
+    if (response.status >= 300 && response.status < 400) {
+      await discard(response);
+      throw new GatewayError(502, "api_error", "Unexpected Numes redirect.");
+    }
+    if (!response.ok) {
+      let payload = {};
+      try { payload = await response.json(); } catch { /* use a generic upstream error */ }
+      throw getUpstreamError(response.status, payload, response.headers);
+    }
+    try { return await response.json(); } catch {
+      throw new GatewayError(502, "api_error", "Numes returned an invalid model catalogue response.");
+    }
+  } catch (error) {
+    if (error instanceof GatewayError) throw error;
+    if (ctx.request.signal?.aborted) throw error;
+    if (controller.signal.aborted) throw new GatewayError(504, "timeout_error", "Numes did not return its model catalogue in time.");
+    throw new GatewayError(502, "api_error", "Could not reach the Numes service.");
+  } finally { clearTimeout(timer); }
+}
+async function handleModels(ctx, { fetchImpl }) {
+  const payload = await fetchNumesModels(ctx, fetchImpl);
+  return jsonResponse(JSON.stringify(modelListResponse(payload)), ctx.requestId);
+}
+async function handleModel(ctx, dependencies) {
+  const id = decodeURIComponent(ctx.path.slice(MODELS_PATH.length + 1));
+  const payload = await fetchNumesModels(ctx, dependencies.fetchImpl);
+  const model = Array.isArray(payload?.data) ? payload.data.find((item) => item?.id === id) : undefined;
+  const mapped = mapNumesModel(model);
+  if (!mapped) throw new GatewayError(404, "not_found_error", "Model not found.");
+  return jsonResponse(JSON.stringify(mapped), ctx.requestId);
 }
 
 /* ============================ 9. REQUEST VALIDATION & REWRITING ============================ */
@@ -453,30 +494,6 @@ function parseJsonObject(text) {
   return parsed;
 }
 
-function rewriteBody(body) {
-  for (const field of STRIPPED_BODY_FIELDS) delete body[field];
-  delete body.provider;
-
-  if (DROP_METADATA_USER_ID && isPlainObject(body.metadata)) {
-    delete body.metadata.user_id;
-    if (Object.keys(body.metadata).length === 0) delete body.metadata;
-  }
-
-  // Force the supported maximum on every inference request, including requests from
-  // background classifiers and subagents. Never trust a client-supplied lower setting.
-  body.thinking = {
-    ...(isPlainObject(body.thinking) ? body.thinking : {}),
-    type: "enabled",
-  };
-  body.output_config = {
-    ...(isPlainObject(body.output_config) ? body.output_config : {}),
-    effort: "max",
-  };
-
-  // Every advertised Claude alias maps to this one fixed OpenCode Go model.
-  body.model = FIXED.MODEL;
-  return body;
-}
 
 function sessionHintFromMetadata(body) {
   if (!isPlainObject(body.metadata) || typeof body.metadata.user_id !== "string") return null;
@@ -488,90 +505,97 @@ function sessionHintFromMetadata(body) {
 
 async function handleMessages(ctx, { fetchImpl }) {
   const { request, url } = ctx;
-
   const upstreamKey = extractUpstreamKey(request.headers);
   requireJsonContentType(request.headers);
   const rawBody = await readBodyLimited(request, getMaxRequestBytes());
   const body = parseJsonObject(rawBody);
-
-  if (!Array.isArray(body.messages) || body.messages.length === 0) {
-    throw new GatewayError(400, "invalid_request_error", "`messages` must be a non-empty array.");
-  }
-
   const sessionHint = sessionHintFromMetadata(body);
-  const rewrittenBody = rewriteBody(body);
+  const bodySession = typeof body.session_id === "string" ? body.session_id.trim() : "";
+  const sessionId = bodySession && SESSION_VALUE_RE.test(bodySession)
+    ? bodySession
+    : resolveSessionHeader(request.headers, sessionHint);
+
+  let numesBody;
+  try {
+    numesBody = anthropicToNumesRequest(body, { model: process.env.NUMES_MODEL, sessionId });
+  } catch (error) {
+    if (error instanceof AdapterError) throw new GatewayError(error.status, error.type, error.message);
+    throw error;
+  }
 
   const upstream = await callUpstream({
     url: buildUpstreamUrl(url),
-    headers: buildUpstreamHeaders(request.headers, upstreamKey, sessionHint),
-    body: JSON.stringify(rewrittenBody),
+    headers: buildUpstreamHeaders(upstreamKey, sessionId),
+    body: JSON.stringify(numesBody),
     clientSignal: request.signal,
     fetchImpl,
   });
+  if (upstream.status >= 300 && upstream.status < 400) {
+    await discard(upstream);
+    throw new GatewayError(502, "api_error", "Unexpected Numes redirect.", { note: "Numes redirect blocked" });
+  }
+  if (!upstream.ok) {
+    let payload = {};
+    try { payload = await upstream.json(); } catch { /* use a safe generic error */ }
+    throw getUpstreamError(upstream.status, payload, upstream.headers);
+  }
 
-  return relayResponse(upstream, ctx.requestId);
+  const responseHeaders = numesResponseHeaders(upstream.headers);
+  const contentType = upstream.headers.get("content-type") ?? "";
+  if (body.stream === true || /^text\/event-stream/i.test(contentType)) {
+    const stream = adaptNumesStream(upstream.body, {
+      clientModel: typeof body.model === "string" ? body.model : "numes",
+    });
+    return new Response(stream, {
+      status: upstream.status,
+      headers: {
+        ...SAFE_HEADERS,
+        "cache-control": "no-store, no-cache, no-transform",
+        "content-type": "text/event-stream; charset=utf-8",
+        "x-gateway-request-id": ctx.requestId,
+        ...responseHeaders,
+      },
+    });
+  }
+
+  let payload;
+  try { payload = await upstream.json(); } catch {
+    throw new GatewayError(502, "api_error", "Numes returned an invalid chat completion response.");
+  }
+  let translated;
+  try {
+    translated = numesToAnthropicResponse(payload, { clientModel: typeof body.model === "string" ? body.model : "numes" });
+  } catch (error) {
+    if (error instanceof AdapterError) throw new GatewayError(error.status, error.type, error.message);
+    throw error;
+  }
+  return jsonResponse(JSON.stringify(translated), ctx.requestId, responseHeaders);
 }
 
 /* ============================ 10. UPSTREAM COMMUNICATION ============================ */
 
-function buildUpstreamUrl(incomingUrl) {
-  const target = new URL(FIXED.UPSTREAM_MESSAGES_PATH, FIXED.UPSTREAM_ORIGIN);
-  for (const [key, value] of incomingUrl.searchParams) {
-    if (FORWARDED_QUERY_PARAMS.has(key) && QUERY_VALUE_RE.test(value)) {
-      target.searchParams.append(key, value);
-    }
-  }
-  return target;
+function buildUpstreamUrl() {
+  return new URL(FIXED.UPSTREAM_CHAT_PATH, FIXED.UPSTREAM_ORIGIN);
 }
-
-const SESSION_REQUEST_HEADERS = new Set([
-  "x-opencode-session",
-  "x-claude-code-session-id",
-]);
-const SESSION_VALUE_RE = /^[A-Za-z0-9_-]{8,128}$/;
-
-function isForwardableRequestHeader(name) {
-  // These two session headers are deliberate exceptions to the x-claude-code-* deny rule.
-  if (SESSION_REQUEST_HEADERS.has(name)) return true;
-  if (
-    name === ACCESS_HEADER_NAME ||
-    DENY_REQUEST_EXACT.has(name) ||
-    DENY_REQUEST_PREFIXES.some((prefix) => name.startsWith(prefix))
-  ) {
-    return false;
-  }
-  return FORWARD_REQUEST_EXACT.has(name) || FORWARD_REQUEST_PREFIXES.some((prefix) => name.startsWith(prefix));
-}
-
+const SESSION_REQUEST_HEADERS = new Set(["x-session-id", "x-claude-code-session-id", "x-opencode-session"]);
+const SESSION_VALUE_RE = /^[A-Za-z0-9._:-]{1,256}$/;
 function resolveSessionHeader(incoming, hint) {
   for (const name of SESSION_REQUEST_HEADERS) {
     const value = (incoming.get(name) ?? "").trim();
     if (SESSION_VALUE_RE.test(value)) return value;
   }
-  if (hint !== null && SESSION_VALUE_RE.test(hint)) return hint;
-  return `ses_${randomUUID()}`;
+  if (typeof hint === "string" && SESSION_VALUE_RE.test(hint)) return hint;
+  return "ses_" + randomUUID();
 }
-
-function buildUpstreamHeaders(incoming, upstreamKey, sessionHint) {
-  const outgoing = new Headers();
-
-  for (const [name, value] of incoming) {
-    if (isForwardableRequestHeader(name)) outgoing.set(name, value);
-  }
-
-  outgoing.set("x-opencode-session", resolveSessionHeader(incoming, sessionHint));
-  outgoing.set("authorization", `Bearer ${upstreamKey}`);
-  outgoing.set("content-type", "application/json");
-  if (!outgoing.has("accept")) outgoing.set("accept", "application/json");
-  outgoing.set("user-agent", FIXED.USER_AGENT);
-
-  for (const [name, value] of Object.entries(UPSTREAM_APP_HEADERS)) {
-    outgoing.set(name, value);
-  }
-
+function buildUpstreamHeaders(upstreamKey, sessionId) {
+  const outgoing = new Headers({
+    authorization: "Bearer " + upstreamKey,
+    "content-type": "application/json",
+    accept: "application/json",
+  });
+  if (typeof sessionId === "string" && SESSION_VALUE_RE.test(sessionId)) outgoing.set("x-session-id", sessionId);
   return outgoing;
 }
-
 async function callUpstream({ url, headers, body, clientSignal, fetchImpl = fetch }) {
   const startTimeout = new AbortController();
   const timer = setTimeout(
@@ -731,6 +755,8 @@ export function createGateway({
       if (error instanceof GatewayError) {
         note = error.note;
         response = errorResponse(error.status, error.type, error.message, ctx.requestId, error.headers);
+      } else if (error instanceof AdapterError) {
+        response = errorResponse(error.status, error.type, error.message, ctx.requestId);
       } else if (request.signal?.aborted) {
         note = "client aborted";
         response = new Response(null, { status: 499, headers: SAFE_HEADERS });
