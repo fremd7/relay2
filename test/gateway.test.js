@@ -356,3 +356,28 @@ test("count_tokens remains an explicit local 404; warm-up remains HEAD-only", as
   assert.equal(wrong.status, 405);
   assert.equal(wrong.headers.get("allow"), "HEAD");
 });
+
+test("all legacy Claude aliases map to the configured Numes model and remain unchanged in Anthropic responses", async () => withModel(async () => {
+  const calls = [];
+  const handler = makeGateway(async (_url, init) => {
+    const sent = JSON.parse(init.body);
+    calls.push(sent.model);
+    return Response.json({
+      id: "alias-map",
+      model: MODEL,
+      choices: [{ finish_reason: "stop", message: { role: "assistant", content: "ok" } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
+    });
+  });
+  const aliases = ["claude-fable-5-2", "claude-sonnet-5-5", "claude-opus-5-5"];
+  for (const alias of aliases) {
+    const response = await handler(request("/v1/messages", {
+      headers: AUTH,
+      body: { model: alias, max_tokens: 10, messages: [{ role: "user", content: "Hi" }] },
+    }));
+    assert.equal(response.status, 200);
+    const translated = await response.json();
+    assert.equal(translated.model, alias, "the Anthropic response echoes the caller's alias");
+  }
+  assert.deepEqual(calls, [MODEL, MODEL, MODEL], "all client aliases map to NUMES_MODEL upstream");
+}));
