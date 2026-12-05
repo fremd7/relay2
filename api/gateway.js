@@ -1,29 +1,16 @@
 /**
- * Claude Code Desktop -> Vercel Node.js Function -> OpenCode Go -> DeepSeek V4.1 Flash
+ * Claude Code Desktop -> Vercel Node.js Function -> Numes.
  *
- * Deploy this file as api/gateway.js. vercel.json rewrites incoming paths to this
- * function while preserving the original path in the private __gateway_path query
- * parameter. The handler also works when called directly with /api/v1/... paths.
+ * The public surface remains Anthropic Messages. Requests are translated to Numes
+ * OpenAI Chat Completions; JSON and SSE responses are translated back to Anthropic.
+ * Vercel rewrites preserve the incoming path in __gateway_path.
  *
- * Security:
- * - ACCESS_HEADER_VALUE is intentionally a source-code constant, not an environment variable.
- * - Replace its placeholder with a newly generated 64-character hexadecimal token.
- * - The x-relay-access header is validated before route selection or body parsing and is
- *   never forwarded upstream.
- * - The OpenCode Go key is supplied by Claude Code as Authorization: Bearer ... or x-api-key.
- *   It is forwarded only as Authorization: Bearer ... to the fixed OpenCode origin.
+ * The relay access header is checked before route selection and is never forwarded.
+ * The Numes inference key is forwarded only as an Authorization Bearer credential.
+ * NUMES_MODEL must contain one canonical Numes author/model identifier.
  *
- * Reasoning:
- * - Every inference request is forced to thinking.type=enabled and output_config.effort=max.
- * - Client-supplied thinking/effort settings cannot lower or disable reasoning.
- * - No fallback to a lower effort is attempted if the upstream rejects the request.
- *
- * Runtime:
- * - Node.js 26.x on Vercel. Vercel's Node 26 runtime uses HTTP/2 by default for built-in
- *   fetch when the upstream supports it; otherwise the networking stack negotiates a
- *   compatible protocol. Do not set VERCEL_FETCH_DISABLE_H2=1 if HTTP/2 is desired.
- * - Response bodies are relayed as streams. Request JSON is buffered only because the
- *   model, thinking, and provider-extension fields must be rewritten.
+ * Reasoning effort is always requested as max. Reasoning content is not returned to
+ * the client or replayed as conversation text.
  */
 
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
@@ -43,32 +30,10 @@ const ACCESS_HEADER_NAME = "x-relay-access";
 const ACCESS_HEADER_VALUE = "e31f67f04b03402c3d89beb7d620194caa1dfe6d42a0b53eaea4fed04649f6bf";
 const ACCESS_TOKEN_RE = /^[a-f0-9]{64}$/i;
 
-// Optional fixed attribution headers. Empty by design.
-const UPSTREAM_APP_HEADERS = Object.freeze({});
-
-// Non-Anthropic / provider-routing fields are removed from the root request body.
-const STRIPPED_BODY_FIELDS = Object.freeze([
-  "models",
-  "route",
-  "preset",
-  "plugins",
-  "transforms",
-  "user",
-  "session_id",
-  "trace",
-  "debug",
-]);
-
-// Claude Code may put an account/session identifier in metadata.user_id. Extract the
-// session UUID first, then drop user_id before forwarding it to the provider.
-const DROP_METADATA_USER_ID = true;
+// Claude Code can encode its session UUID in metadata.user_id; only the UUID is extracted.
 
 const ROUTE_PREFIX = "/api";
 const REWRITE_PATH_QUERY_PARAM = "__gateway_path";
-
-// Only this query parameter is permitted upstream, and only with a conservative value.
-const FORWARDED_QUERY_PARAMS = new Set(["beta"]);
-const QUERY_VALUE_RE = /^[A-Za-z0-9_.,-]{1,64}$/;
 
 /* ============================ 2. MODEL CATALOG ============================ */
 
@@ -82,45 +47,6 @@ const deepFreeze = (value) => {
 
 const YES = Object.freeze({ supported: true });
 const NO = Object.freeze({ supported: false });
-
-// DeepSeek V4.1 Flash supports enabled/disabled/adaptive thinking and the
-// output_config.effort values low/high/max (with documented compatibility aliases).
-const CAPABILITIES = deepFreeze({
-  batch: NO,
-  citations: NO,
-  code_execution: NO,
-  context_management: {
-    clear_thinking_20251015: NO,
-    clear_tool_uses_20250919: NO,
-    compact_20260112: NO,
-    supported: false,
-  },
-  effort: {
-    high: YES,
-    low: YES,
-    max: YES,
-    medium: YES,
-    supported: true,
-    xhigh: YES,
-  },
-  image_input: YES,
-  pdf_input: NO,
-  server_tools: {
-    code_execution: NO,
-    supported: false,
-    web_search: NO,
-  },
-  structured_outputs: NO,
-  thinking: {
-    supported: true,
-    types: {
-      adaptive: YES,
-      between_tools: NO,
-      disabled: YES,
-      enabled: YES,
-    },
-  },
-});
 
 const MODELS_PATH = "/v1/models";
 
@@ -190,63 +116,7 @@ function getMaxRequestBytes() {
   return Math.min(desired, platformLimit, LIMITS.LARGE_BODY_BETA_MAX_REQUEST_BYTES);
 }
 
-/* ============================ 4. HEADERS ============================ */
-
-const FORWARD_REQUEST_EXACT = new Set([
-  "accept",
-  "anthropic-version",
-  "anthropic-beta",
-]);
-const FORWARD_REQUEST_PREFIXES = [];
-
-const DENY_REQUEST_EXACT = new Set([
-  "authorization",
-  "x-api-key",
-  "cookie",
-  "forwarded",
-  "via",
-  "referer",
-  "origin",
-  "accept-language",
-  "x-real-ip",
-  "true-client-ip",
-  "x-client-ip",
-  "x-request-id",
-  "x-correlation-id",
-  "x-amzn-trace-id",
-  "traceparent",
-  "tracestate",
-  "x-session-id",
-  "host",
-  "content-length",
-  "connection",
-  "keep-alive",
-  "transfer-encoding",
-  "upgrade",
-  "te",
-  "trailer",
-  "proxy-authorization",
-  "proxy-connection",
-]);
-
-const DENY_REQUEST_PREFIXES = [
-  "x-forwarded-",
-  "x-vercel-",
-  "cf-",
-  "sec-ch-",
-  "sec-fetch-",
-  "x-claude-code-",
-  "x-stainless-",
-  "x-geo-",
-];
-
-const FORWARD_RESPONSE_EXACT = new Set([
-  "content-type",
-  "retry-after",
-  "retry-after-ms",
-  "x-should-retry",
-]);
-const FORWARD_RESPONSE_PREFIXES = ["anthropic-ratelimit-"];
+/* ============================ 4. RESPONSE POLICY ============================ */
 
 const SAFE_HEADERS = Object.freeze({
   "cache-control": "no-store, no-cache, must-revalidate",
@@ -318,7 +188,7 @@ function extractUpstreamKey(headers) {
     throw new GatewayError(
       401,
       "authentication_error",
-      "Missing API key. Enter your OpenCode Go key (oc_sk_...) as the Gateway API key in Claude Code.",
+      "Missing API key. Enter your Numes inference key (sk-...) as the Gateway API key in Claude Code.",
       { note: "no usable upstream API key from client" },
     );
   }
@@ -432,7 +302,7 @@ async function handleModel(ctx, dependencies) {
   return jsonResponse(JSON.stringify(mapped), ctx.requestId);
 }
 
-/* ============================ 9. REQUEST VALIDATION & REWRITING ============================ */
+/* ============================ 9. REQUEST VALIDATION & PROTOCOL CONVERSION ============================ */
 
 function requireJsonContentType(headers) {
   if (!/^application\/json(?:\s*;|$)/i.test(headers.get("content-type") ?? "")) {
@@ -630,31 +500,7 @@ async function callUpstream({ url, headers, body, clientSignal, fetchImpl = fetc
   }
 }
 
-/* ============================ 11. RESPONSE RELAY ============================ */
-
-function normalizeRetryAfter(value) {
-  if (/^\d+$/.test(value)) return value;
-  const when = Date.parse(value);
-  return Number.isNaN(when) ? null : String(Math.max(0, Math.ceil((when - Date.now()) / 1000)));
-}
-
-function filterResponseHeaders(upstreamHeaders) {
-  const outgoing = new Headers();
-
-  for (const [name, value] of upstreamHeaders) {
-    if (!FORWARD_RESPONSE_EXACT.has(name) && !FORWARD_RESPONSE_PREFIXES.some((prefix) => name.startsWith(prefix))) {
-      continue;
-    }
-    if (name === "retry-after") {
-      const seconds = normalizeRetryAfter(value);
-      if (seconds !== null) outgoing.set(name, seconds);
-    } else {
-      outgoing.set(name, value);
-    }
-  }
-
-  return outgoing;
-}
+/* ============================ 11. UPSTREAM BODY CLEANUP ============================ */
 
 async function discard(upstream) {
   try {
@@ -662,42 +508,6 @@ async function discard(upstream) {
   } catch {
     // Ignore cancellation errors while mapping an upstream error.
   }
-}
-
-async function relayResponse(upstream, requestId) {
-  if (upstream.status >= 300 && upstream.status < 400) {
-    await discard(upstream);
-    throw new GatewayError(502, "api_error", "Unexpected upstream redirect.", {
-      note: "upstream redirect blocked",
-    });
-  }
-
-  if (upstream.status === 401) {
-    await discard(upstream);
-    throw new GatewayError(
-      401,
-      "authentication_error",
-      "OpenCode rejected the API key. Check the Gateway API key in Claude Code.",
-      { note: "upstream returned 401" },
-    );
-  }
-
-  const headers = filterResponseHeaders(upstream.headers);
-  const isEventStream = /^text\/event-stream/i.test(headers.get("content-type") ?? "");
-
-  headers.set("cache-control", isEventStream ? "no-store, no-cache, no-transform" : SAFE_HEADERS["cache-control"]);
-  headers.set("cdn-cache-control", "no-store");
-  headers.set("vercel-cdn-cache-control", "no-store");
-  headers.set("x-content-type-options", "nosniff");
-  headers.set("x-gateway-request-id", requestId);
-
-  // Pass the original upstream ReadableStream directly to the client. No SSE parsing,
-  // chunk aggregation, response.text(), or response.json() occurs in the relay.
-  const nullBody = upstream.status === 204 || upstream.status === 205;
-  return new Response(nullBody ? null : upstream.body, {
-    status: upstream.status,
-    headers,
-  });
 }
 
 /* ============================ 12. DISPATCH & VERCEL ENTRY POINT ============================ */
