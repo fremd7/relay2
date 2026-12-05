@@ -1,11 +1,12 @@
 {
-  "name": "claude-opencode-deepseek-vercel-gateway",
+  "name": "claude-numes-vercel-gateway",
   "private": true,
   "type": "module",
   "engines": {
     "node": "26.x"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test test/*.test.js",
+    "check": "node --check api/gateway.js && node --check api/numes-adapter.js"
   }
 }
