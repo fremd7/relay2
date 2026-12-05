@@ -50,49 +50,91 @@ const NO = Object.freeze({ supported: false });
 
 const MODELS_PATH = "/v1/models";
 
-function mapNumesModel(model) {
-  if (!model || typeof model.id !== "string" || !Number.isInteger(model.created)) return null;
-  const supported = new Set(Array.isArray(model.supported_parameters) ? model.supported_parameters : []);
-  const modalities = new Set(model.architecture?.input_modalities ?? []);
-  const outputLimit = model.maximum_output_length ?? model.top_provider?.max_completion_tokens;
-  const contextLimit = model.max_input_tokens
-    ?? (Number.isInteger(model.context_length)
-      ? Math.max(0, model.context_length - (Number.isInteger(outputLimit) ? outputLimit : 0))
-      : 0);
-  const efforts = new Set(model.reasoning?.supported_efforts ?? model.supported_efforts ?? []);
-  const effort = {};
-  for (const name of ["low", "medium", "high", "max", "xhigh"]) effort[name] = efforts.has(name) ? YES : NO;
-  effort.supported = supported.has("reasoning") || efforts.size > 0;
-  const capabilities = deepFreeze({
-    batch: NO, citations: NO, code_execution: NO,
-    context_management: { clear_thinking_20251015: NO, clear_tool_uses_20250919: NO, compact_20260112: NO, supported: false },
-    effort,
-    image_input: modalities.has("image") ? YES : NO,
-    pdf_input: modalities.has("file") ? YES : NO,
-    server_tools: { code_execution: NO, supported: false, web_search: NO },
-    structured_outputs: supported.has("structured_outputs") || supported.has("response_format") ? YES : NO,
-    thinking: { supported: effort.supported, types: { adaptive: NO, between_tools: NO, disabled: YES, enabled: effort.supported ? YES : NO } },
-  });
-  return {
+// These are the existing Claude Code model aliases. Keep their IDs and display
+// names stable: the client sees these names while the gateway maps each one to
+// the single canonical Numes model configured in NUMES_MODEL.
+const CAPABILITIES = deepFreeze({
+  batch: NO,
+  citations: NO,
+  code_execution: NO,
+  context_management: {
+    clear_thinking_20251015: NO,
+    clear_tool_uses_20250919: NO,
+    compact_20260112: NO,
+    supported: false,
+  },
+  effort: {
+    high: YES,
+    low: YES,
+    max: YES,
+    medium: YES,
+    supported: true,
+    xhigh: YES,
+  },
+  image_input: YES,
+  pdf_input: NO,
+  server_tools: {
+    code_execution: NO,
+    supported: false,
+    web_search: NO,
+  },
+  structured_outputs: NO,
+  thinking: {
+    supported: true,
+    types: {
+      adaptive: YES,
+      between_tools: NO,
+      disabled: YES,
+      enabled: YES,
+    },
+  },
+});
+
+const MODEL_CATALOG = deepFreeze(
+  [
+    {
+      id: "claude-fable-5-2",
+      display_name: "Claude Fable 5.2",
+      line: "fable",
+      created_at: "2026-11-09T00:00:00Z",
+    },
+    {
+      id: "claude-sonnet-5-5",
+      display_name: "Claude Sonnet 5.5",
+      line: "sonnet",
+      created_at: "2026-09-28T00:00:00Z",
+    },
+    {
+      id: "claude-opus-5-5",
+      display_name: "Claude Opus 5.5",
+      line: "opus",
+      created_at: "2026-09-22T00:00:00Z",
+    },
+  ].map((model) => ({
     type: "model",
     id: model.id,
-    display_name: typeof model.name === "string" ? model.name : model.id,
-    created_at: new Date(model.created * 1000).toISOString(),
+    display_name: model.display_name,
+    created_at: model.created_at,
     lifecycle: "active",
     deprecated_at: null,
     retires_at: null,
-    line: model.id.split("/")[0],
-    max_input_tokens: Number.isInteger(contextLimit) ? contextLimit : 0,
-    max_tokens: Number.isInteger(outputLimit) ? outputLimit : 0,
-    capabilities,
-  };
-}
+    line: model.line,
+    max_input_tokens: 1_000_000,
+    max_tokens: 128_000,
+    capabilities: structuredClone(CAPABILITIES),
+  })),
+);
 
-function modelListResponse(payload) {
-  if (!Array.isArray(payload?.data)) throw new GatewayError(502, "api_error", "Numes returned an invalid model catalogue.");
-  const data = payload.data.map(mapNumesModel).filter(Boolean);
-  return { data, has_more: false, first_id: data[0]?.id ?? null, last_id: data[data.length - 1]?.id ?? null };
-}
+const MODEL_LIST_JSON = JSON.stringify({
+  data: MODEL_CATALOG,
+  has_more: false,
+  first_id: MODEL_CATALOG[0].id,
+  last_id: MODEL_CATALOG[MODEL_CATALOG.length - 1].id,
+});
+
+const MODEL_JSON_BY_ID = new Map(
+  MODEL_CATALOG.map((model) => [model.id, JSON.stringify(model)]),
+);
 
 /* ============================ 3. LIMITS ============================ */
 
@@ -259,48 +301,17 @@ function getUpstreamError(status, payload, headers) {
   }
   return new GatewayError(status, type, message, { headers: extraHeaders, note: "Numes returned HTTP " + status });
 }
-async function fetchNumesModels(ctx, fetchImpl) {
-  const key = extractUpstreamKey(ctx.request.headers);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), LIMITS.UPSTREAM_START_TIMEOUT_MS);
-  try {
-    const signals = [controller.signal];
-    if (ctx.request.signal) signals.push(ctx.request.signal);
-    const response = await fetchImpl(new URL(FIXED.UPSTREAM_MODELS_PATH, FIXED.UPSTREAM_ORIGIN), {
-      method: "GET",
-      headers: { authorization: "Bearer " + key, accept: "application/json" },
-      redirect: "manual", cache: "no-store", signal: AbortSignal.any(signals),
-    });
-    if (response.status >= 300 && response.status < 400) {
-      await discard(response);
-      throw new GatewayError(502, "api_error", "Unexpected Numes redirect.");
-    }
-    if (!response.ok) {
-      let payload = {};
-      try { payload = await response.json(); } catch { /* use a generic upstream error */ }
-      throw getUpstreamError(response.status, payload, response.headers);
-    }
-    try { return await response.json(); } catch {
-      throw new GatewayError(502, "api_error", "Numes returned an invalid model catalogue response.");
-    }
-  } catch (error) {
-    if (error instanceof GatewayError) throw error;
-    if (ctx.request.signal?.aborted) throw error;
-    if (controller.signal.aborted) throw new GatewayError(504, "timeout_error", "Numes did not return its model catalogue in time.");
-    throw new GatewayError(502, "api_error", "Could not reach the Numes service.");
-  } finally { clearTimeout(timer); }
+function handleModels(ctx) {
+  return jsonResponse(MODEL_LIST_JSON, ctx.requestId);
 }
-async function handleModels(ctx, { fetchImpl }) {
-  const payload = await fetchNumesModels(ctx, fetchImpl);
-  return jsonResponse(JSON.stringify(modelListResponse(payload)), ctx.requestId);
-}
-async function handleModel(ctx, dependencies) {
-  const id = decodeURIComponent(ctx.path.slice(MODELS_PATH.length + 1));
-  const payload = await fetchNumesModels(ctx, dependencies.fetchImpl);
-  const model = Array.isArray(payload?.data) ? payload.data.find((item) => item?.id === id) : undefined;
-  const mapped = mapNumesModel(model);
-  if (!mapped) throw new GatewayError(404, "not_found_error", "Model not found.");
-  return jsonResponse(JSON.stringify(mapped), ctx.requestId);
+
+function handleModel(ctx) {
+  const modelId = ctx.path.slice(MODELS_PATH.length + 1);
+  const json = MODEL_JSON_BY_ID.get(modelId);
+  if (json === undefined) {
+    throw new GatewayError(404, "not_found_error", "Model not found.");
+  }
+  return jsonResponse(json, ctx.requestId);
 }
 
 /* ============================ 9. REQUEST VALIDATION & PROTOCOL CONVERSION ============================ */
