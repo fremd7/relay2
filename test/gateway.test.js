@@ -80,7 +80,7 @@ test("GET /v1/models proxies the authenticated Numes catalogue and maps it to An
   assert.equal(result.data.length, 1);
   assert.equal(result.data[0].id, MODEL);
   assert.equal(result.data[0].display_name, "GPT Luna");
-  assert.equal(result.data[0].max_input_tokens, 131072);
+  assert.equal(result.data[0].max_input_tokens, 98304);
   assert.equal(result.data[0].max_tokens, 32768);
   assert.equal(result.data[0].capabilities.image_input.supported, true);
   assert.equal(result.first_id, MODEL);
