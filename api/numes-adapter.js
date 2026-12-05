@@ -7,7 +7,7 @@ export class AdapterError extends Error {
   }
 }
 
-const MODEL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,99}\/[A-Za-z0-9][A-Za-z0-9._:-]{0,296}$/;
+const MODEL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,99}\/[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$/;
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const AUDIO_FORMATS = new Map([
   ["audio/wav", "wav"],
@@ -196,19 +196,9 @@ function convertAssistantMessage(message, output) {
     if (!isObject(block)) throw new AdapterError("Assistant message contains an invalid content block.");
     if (block.type === "text") {
       if (typeof block.text === "string") text.push(block.text);
-    } else if (block.type === "thinking") {
-      const thinking = typeof block.thinking === "string" ? block.thinking : "";
-      if (thinking) reasoning.push(thinking);
-      if (thinking || typeof block.signature === "string") {
-        const detail = { type: "reasoning.text" };
-        if (thinking) detail.text = thinking;
-        if (typeof block.signature === "string") detail.signature = block.signature;
-        reasoningDetails.push(detail);
-      }
-    } else if (block.type === "redacted_thinking") {
-      if (typeof block.data === "string") {
-        reasoningDetails.push({ type: "reasoning.encrypted", data: block.data });
-      }
+    } else if (block.type === "thinking" || block.type === "redacted_thinking") {
+      // Thinking content is never replayed to the provider as conversation text.
+      continue;
     } else if (block.type === "tool_use") {
       if (typeof block.id !== "string" || typeof block.name !== "string") {
         throw new AdapterError("Tool-use blocks must include an id and name.");
@@ -229,8 +219,6 @@ function convertAssistantMessage(message, output) {
     content: text.length ? text.join("") : null,
   };
   if (toolCalls.length) item.tool_calls = toolCalls;
-  if (reasoning.length) item.reasoning = reasoning.join("");
-  if (reasoningDetails.length) item.reasoning_details = reasoningDetails;
   if (item.content !== null || toolCalls.length || reasoning.length || reasoningDetails.length) output.push(item);
 }
 
@@ -318,11 +306,6 @@ export function anthropicToNumesRequest(input, options = {}) {
   const responseFormat = parseOutputFormat(input.output_config);
   if (responseFormat) request.response_format = responseFormat;
 
-  const thinkingBudget = input.thinking?.budget_tokens;
-  if (Number.isInteger(thinkingBudget) && thinkingBudget > 0 && thinkingBudget < request.max_tokens) {
-    request.reasoning.max_tokens = thinkingBudget;
-  }
-
   if (typeof options.sessionId === "string" && options.sessionId.length > 0) {
     request.session_id = options.sessionId;
   }
@@ -359,32 +342,8 @@ function usageForAnthropic(usage) {
   return result;
 }
 
-function reasoningBlocks(message) {
-  const details = Array.isArray(message.reasoning_details) ? message.reasoning_details : [];
-  const blocks = [];
-  let detailsText = "";
-  for (const detail of details) {
-    if (!isObject(detail)) continue;
-    if (detail.type === "reasoning.text" || detail.type === "reasoning.summary") {
-      const thinking = typeof detail.text === "string" ? detail.text : (typeof detail.summary === "string" ? detail.summary : "");
-      if (thinking) {
-        detailsText += thinking;
-        const block = { type: "thinking", thinking: thinking };
-        if (typeof detail.signature === "string") block.signature = detail.signature;
-        blocks.push(block);
-      }
-    } else if (detail.type === "reasoning.encrypted" && typeof detail.data === "string") {
-      blocks.push({ type: "redacted_thinking", data: detail.data });
-    }
-  }
-  if (blocks.length) {
-    const fallback = typeof message.reasoning === "string" ? message.reasoning : "";
-    if (fallback && !detailsText) blocks.unshift({ type: "thinking", thinking: fallback });
-    return blocks;
-  }
-  if (typeof message.reasoning === "string" && message.reasoning.length) {
-    return [{ type: "thinking", thinking: message.reasoning }];
-  }
+function reasoningBlocks() {
+  // Numes reasoning is used for model behavior, never exposed in Anthropic content.
   return [];
 }
 
