@@ -226,6 +226,44 @@ test("assistant tool calls and user tool results map to OpenAI roles and back", 
   });
 }));
 
+test("valid Numes conversation roles system, developer, user, assistant, and tool are preserved", async () => withModel(async () => {
+  let sent;
+  const handler = makeGateway(async (_url, init) => {
+    sent = JSON.parse(init.body);
+    return Response.json({
+      id: "role-compatibility",
+      choices: [{ finish_reason: "stop", message: { role: "assistant", content: "ok" } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
+    });
+  });
+  const response = await handler(request("/v1/messages", {
+    headers: AUTH,
+    body: {
+      model: "claude-sonnet-5-5",
+      max_tokens: 32,
+      messages: [
+        { role: "system", content: "System instruction." },
+        { role: "developer", content: "Developer instruction." },
+        { role: "user", content: "Run the tool." },
+        { role: "assistant", content: [{ type: "tool_use", id: "call_compat", name: "lookup", input: { q: "x" } }] },
+        { role: "tool", tool_call_id: "call_compat", name: "lookup", content: "Tool result." },
+      ],
+    },
+  }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(sent.messages, [
+    { role: "system", content: "System instruction." },
+    { role: "developer", content: "Developer instruction." },
+    { role: "user", content: "Run the tool." },
+    {
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id: "call_compat", type: "function", function: { name: "lookup", arguments: "{\\"q\\":\\"x\\"}" } }],
+    },
+    { role: "tool", tool_call_id: "call_compat", content: "Tool result.", name: "lookup" },
+  ]);
+}));
+
 test("image and PDF blocks map to Numes OpenAI-compatible content parts", async () => withModel(async () => {
   let sent;
   const handler = makeGateway(async (_url, init) => {
