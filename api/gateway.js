@@ -54,10 +54,11 @@ function mapNumesModel(model) {
   if (!model || typeof model.id !== "string" || !Number.isInteger(model.created)) return null;
   const supported = new Set(Array.isArray(model.supported_parameters) ? model.supported_parameters : []);
   const modalities = new Set(model.architecture?.input_modalities ?? []);
-  const outputLimit = model.maximum_output_length
-    ?? model.top_provider?.max_completion_tokens
-    ?? model.context_length;
-  const contextLimit = model.max_input_tokens ?? model.context_length;
+  const outputLimit = model.maximum_output_length ?? model.top_provider?.max_completion_tokens;
+  const contextLimit = model.max_input_tokens
+    ?? (Number.isInteger(model.context_length)
+      ? Math.max(0, model.context_length - (Number.isInteger(outputLimit) ? outputLimit : 0))
+      : 0);
   const efforts = new Set(model.reasoning?.supported_efforts ?? model.supported_efforts ?? []);
   const effort = {};
   for (const name of ["low", "medium", "high", "max", "xhigh"]) effort[name] = efforts.has(name) ? YES : NO;
