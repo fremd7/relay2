@@ -16,13 +16,19 @@ test/gateway.test.js     Offline integration tests with a mocked Numes API
 
 Create an inference API key in Numes. Inference keys use the sk- prefix; management keys (mk-) are not accepted on model and chat inference routes.
 
-Set the canonical model ID in the Vercel project:
+The upstream model is configured directly in api/gateway.js:
 
-~~~text
-NUMES_MODEL=author/model
+~~~js
+NUMES_MODEL: "deepseek/deepseek-v4.1-flash:free"
 ~~~
 
-Use an ID returned by Numes GET /api/v1/models, for example openai/gpt-6-luna. Do not use a client display alias, router alias, or provider-prefixed local model name. The configured NUMES_MODEL is the single upstream model used for all existing Claude Code model aliases. The aliases and display names exposed to Claude Code remain unchanged: claude-fable-5-2 (Claude Fable 5.2), claude-sonnet-5-5 (Claude Sonnet 5.5), and claude-opus-5-5 (Claude Opus 5.5). The original alias is echoed in the Anthropic response; only the upstream Numes request uses NUMES_MODEL.
+No NUMES_MODEL environment variable is required. Every existing Claude Code alias maps to this Numes model upstream, while its original alias is preserved in the Anthropic response:
+
+- claude-fable-5-2 -> deepseek/deepseek-v4.1-flash:free
+- claude-sonnet-5-5 -> deepseek/deepseek-v4.1-flash:free
+- claude-opus-5-5 -> deepseek/deepseek-v4.1-flash:free
+
+Numes documents :free as a supported model qualifier that routes only to zero-priced endpoints. It does not fall back to paid endpoints.
 
 Numes API base URL: https://api.numes.ai/api/v1
 
@@ -69,7 +75,7 @@ The gateway forces reasoning.effort=max for every inference request. It does not
 
 Supported input content includes text, PNG/JPEG/GIF/WebP images, PDF documents, and base64 audio in supported formats. Unsupported Anthropic content-block types fail with a clear 400 response instead of silently dropping content. Tool calls and tool results are mapped to OpenAI function calls and tool messages. JSON structured output is mapped when the request contains an Anthropic JSON Schema format.
 
-The gateway keeps the client-facing Anthropic /v1/messages route; it does not expose a raw OpenAI endpoint. GET /v1/models returns the original local Claude alias catalogue, with the same IDs and display names as before this Numes integration. GET /v1/models/{id} resolves those same aliases locally and does not query Numes. Every known or legacy client model name is used as the Anthropic-facing alias, while inference is routed to the canonical model configured in NUMES_MODEL.
+The gateway keeps the client-facing Anthropic /v1/messages route; it does not expose a raw OpenAI endpoint. GET /v1/models returns the original local Claude alias catalogue, with the same IDs and display names as before this Numes integration. GET /v1/models/{id} resolves those same aliases locally and does not query Numes. Every known or legacy client model name is used as the Anthropic-facing alias, while inference is routed to the fixed Numes model deepseek/deepseek-v4.1-flash:free.
 
 ## 5. Session affinity
 
@@ -93,19 +99,18 @@ Numes HTTP errors are converted to Anthropic-shaped error envelopes. HTTP 401 is
 
 ## 8. Deploy to Vercel
 
-1. Set NUMES_MODEL in the Vercel project's environment variables.
-2. Rotate ACCESS_HEADER_VALUE in api/gateway.js and configure the matching Claude custom header.
-3. Keep the directory structure shown above at the project root.
-4. Use the Other framework preset if prompted. The project selects Node.js 26.x and ESM.
-5. Deploy a preview first:
+1. Rotate ACCESS_HEADER_VALUE in api/gateway.js and configure the matching Claude custom header.
+2. Keep the directory structure shown above at the project root.
+3. Use the Other framework preset if prompted. The project selects Node.js 26.x and ESM.
+4. Deploy a preview first:
 
    ~~~bash
    npx vercel@latest link
    npx vercel@latest deploy
    ~~~
 
-6. Test GET /api/v1/models, a non-streaming message, a streaming message, and tool calls using a real Numes inference key.
-7. Deploy production only after the preview tests pass:
+5. Test GET /api/v1/models, a non-streaming message, a streaming message, and tool calls using a real Numes inference key.
+6. Deploy production only after the preview tests pass:
 
    ~~~bash
    npx vercel@latest deploy --prod
