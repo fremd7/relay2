@@ -40,11 +40,11 @@ function requireModelId(model) {
 
 function textOnly(content) {
   if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((part) => part && part.type === "text" && typeof part.text === "string")
-    .map((part) => part.text)
-    .join("");
+  if (!Array.isArray(content)) throw new AdapterError("Tool result content must be text.");
+  if (content.some((part) => !isObject(part) || part.type !== "text" || typeof part.text !== "string")) {
+    throw new AdapterError("Multimodal tool-result blocks are not supported; return text from the tool.");
+  }
+  return content.map((part) => part.text).join("");
 }
 
 function sourceUrl(source, label) {
