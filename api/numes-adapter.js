@@ -189,8 +189,6 @@ function convertAssistantMessage(message, output) {
     : (Array.isArray(message.content) ? message.content : []);
   const text = [];
   const toolCalls = [];
-  const reasoning = [];
-  const reasoningDetails = [];
 
   for (const block of blocks) {
     if (!isObject(block)) throw new AdapterError("Assistant message contains an invalid content block.");
@@ -219,7 +217,7 @@ function convertAssistantMessage(message, output) {
     content: text.length ? text.join("") : null,
   };
   if (toolCalls.length) item.tool_calls = toolCalls;
-  if (item.content !== null || toolCalls.length || reasoning.length || reasoningDetails.length) output.push(item);
+  if (item.content !== null || toolCalls.length) output.push(item);
 }
 
 function mapToolChoice(choice) {
@@ -259,6 +257,9 @@ export function anthropicToNumesRequest(input, options = {}) {
     const system = messageContentParts(input.system);
     if (typeof system === "string" && system.length) messages.push({ role: "system", content: system });
     else if (Array.isArray(system) && system.length) {
+      if (system.some((part) => part.type !== "text")) {
+        throw new AdapterError("System prompts support text blocks only; place media in a user message.");
+      }
       messages.push({ role: "system", content: system.map((part) => part.text || "").join("") });
     }
   }
