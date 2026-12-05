@@ -1,113 +1,131 @@
-# Claude Code -> OpenCode Go -> DeepSeek V4.1 Flash Gateway
+# Claude Code -> Numes -> Vercel Gateway
 
-A single Vercel Node.js Function that accepts Anthropic Messages requests from Claude Code Desktop, authenticates the relay, forces the fixed OpenCode Go model and maximum DeepSeek reasoning effort, then relays the upstream response stream.
+A Vercel Node.js gateway that accepts Anthropic Messages requests from Claude Code, converts them to Numes' OpenAI-compatible Chat Completions protocol, and translates JSON and SSE responses back to Anthropic Messages. It preserves the Claude-facing /v1/messages and /v1/models routes while using Numes for model discovery and inference.
 
 ## Project files
 
-```text
-api/gateway.js       Gateway implementation
-vercel.json          Catch-all rewrite and 300-second function duration
-package.json         ESM package and Node.js 26 runtime selection
-test/gateway.test.js Local unit tests (Node's built-in test runner)
-```
+~~~text
+api/gateway.js          Vercel function, authentication, routing, request limits
+api/numes-adapter.js    Anthropic <-> Numes/OpenAI Chat Completions conversion
+vercel.json             Catch-all rewrite and 300-second function duration
+package.json             Node.js 26 ESM package and validation scripts
+test/gateway.test.js     Offline integration tests with a mocked Numes API
+~~~
 
-## 1. Set the hard-coded relay token
+## 1. Configure Numes
 
-Open `api/gateway.js` and replace the placeholder assigned to `ACCESS_HEADER_VALUE` with a newly generated 64-character hexadecimal value:
+Create an inference API key in Numes. Inference keys use the sk- prefix; management keys (mk-) are not accepted on model and chat inference routes.
 
-```bash
+Set the canonical model ID in the Vercel project:
+
+~~~text
+NUMES_MODEL=author/model
+~~~
+
+Use an ID returned by Numes GET /api/v1/models, for example openai/gpt-6-luna. Do not use a client display alias, router alias, or provider-prefixed local model name. The configured NUMES_MODEL is the single upstream model used for all Anthropic model aliases sent by the client.
+
+Numes API base URL: https://api.numes.ai/api/v1
+
+## 2. Configure the relay access token
+
+The gateway has a source-code constant named ACCESS_HEADER_VALUE. Replace its current value with a newly generated 64-character hexadecimal token before deploying:
+
+~~~bash
 openssl rand -hex 32
-```
+~~~
 
-Paste the generated value into the source constant. The gateway rejects every request until this constant contains exactly 64 hexadecimal characters. Do not reuse the token from the originally uploaded file; rotate it because it was shared.
+In Claude Code Desktop, configure this value under Custom inference headers:
 
-In Claude Code Desktop, configure the same value under **Custom inference headers**:
-
-```text
+~~~text
 x-relay-access: <the-same-64-character-token>
-```
+~~~
 
-The relay token is hard-coded in source as requested. It is not a Vercel environment variable and is never forwarded to OpenCode.
+The relay access token is independent of the Numes API key. It is checked before route handling, is not forwarded upstream, and is not a Vercel environment variable.
 
-## 2. Configure Claude Code Desktop
+## 3. Configure Claude Code Desktop
 
-- Gateway base URL: `https://YOUR-VERCEL-DOMAIN/api`
-- Gateway API key: your OpenCode Go key (`oc_sk_...`)
-- Custom inference header: `x-relay-access: <your-hard-coded-token>`
+- Gateway base URL: https://YOUR-VERCEL-DOMAIN/api
+- Gateway API key: your Numes inference key (sk-...)
+- Custom inference header: x-relay-access: <your-hard-coded-token>
 
-The gateway accepts the OpenCode Go key as either `Authorization: Bearer ...` or `x-api-key`; Bearer takes precedence. It forwards that key to the fixed OpenCode origin as a Bearer credential.
+The gateway accepts the Numes key from Authorization: Bearer ... or x-api-key and forwards it only as Authorization: Bearer ... to Numes. The relay access header is never forwarded.
 
-## 3. Deploy to Vercel
+## 4. Numes protocol mapping
 
-1. Keep the directory structure shown above at the project root.
-2. Replace the relay token placeholder before exposing the deployment.
-3. Use Vercel CLI 65.8.0 or later (required for Node.js 26 prebuilt deployments) and select the **Other** framework preset if prompted:
+| Claude / Anthropic input | Numes Chat Completions |
+|---|---|
+| POST /v1/messages | POST /api/v1/chat/completions |
+| system and message content | messages with system/user/assistant/tool roles |
+| tools[].input_schema | tools[].function.parameters |
+| tool_choice: any | tool_choice: required |
+| thinking | reasoning: { effort: "max" } |
+| metadata.user_id session hint / Claude session header | session_id and X-Session-Id |
+| Anthropic image blocks | OpenAI image_url content parts |
+| Anthropic PDF document blocks | Numes file content parts |
+| Numes Chat Completion JSON | Anthropic Message JSON |
+| Numes SSE chunks | Anthropic Messages SSE events |
 
-   ```bash
-   npx vercel@latest --version
+The gateway forces reasoning.effort=max for every inference request. It does not forward client-supplied lower-effort values or reasoning text from prior turns. Reasoning output is not exposed to the client. This setting requests Numes' maximum supported reasoning effort; the selected model and endpoint still determine whether the parameter is supported.
+
+Supported input content includes text, PNG/JPEG/GIF/WebP images, PDF documents, and base64 audio in supported formats. Unsupported Anthropic content-block types fail with a clear 400 response instead of silently dropping content. Tool calls and tool results are mapped to OpenAI function calls and tool messages. JSON structured output is mapped when the request contains an Anthropic JSON Schema format.
+
+The gateway keeps the client-facing /v1/messages route; it does not expose a raw OpenAI endpoint. GET /v1/models calls Numes using the client's inference key and adapts the returned catalogue to the Anthropic model-list format. A model detail request is resolved against that same Numes catalogue.
+
+## 5. Session affinity
+
+Numes supports session_id in the request body and X-Session-Id as a header; the body value takes precedence. The gateway preserves a supplied body session ID or recognized client session header, otherwise it derives a session UUID from Claude metadata when available and generates a fallback ID. This allows Numes to maintain sticky routing across turns.
+
+## 6. Endpoints
+
+- GET /api/v1/models — authenticated Numes catalogue, adapted to Anthropic format.
+- GET /api/v1/models/{author}/{model} — one model from the Numes catalogue.
+- POST /api/v1/messages — authenticated Anthropic-to-Numes inference.
+- POST /api/v1/messages/count_tokens — returns 404; the gateway does not invent an upstream token count.
+- HEAD /api/hello — authenticated warm-up endpoint.
+
+The Vercel rewrite also accepts the same routes without the /api prefix.
+
+## 7. Streaming and errors
+
+Streaming requests are translated incrementally from Numes SSE to Anthropic Messages SSE. The adapter handles text deltas, tool-call argument deltas, final usage chunks with an empty choices array, and the [DONE] marker. SSE comment lines are ignored. Reasoning deltas are not emitted to the client. Responses retain no-store cache directives and client cancellation aborts the upstream request.
+
+Numes HTTP errors are converted to Anthropic-shaped error envelopes. HTTP 401 is normalized to a safe credential error; the gateway does not return the API key or raw credential details. Retry-After and Numes request identifiers are retained when present.
+
+## 8. Deploy to Vercel
+
+1. Set NUMES_MODEL in the Vercel project's environment variables.
+2. Rotate ACCESS_HEADER_VALUE in api/gateway.js and configure the matching Claude custom header.
+3. Keep the directory structure shown above at the project root.
+4. Use the Other framework preset if prompted. The project selects Node.js 26.x and ESM.
+5. Deploy a preview first:
+
+   ~~~bash
    npx vercel@latest link
-   ```
-
-4. Deploy a preview:
-
-   ```bash
    npx vercel@latest deploy
-   ```
+   ~~~
 
-5. In OpenCode Console, open Workspace Settings > Privacy and enable **Global** under Regions for DeepSeek V4.1 Flash. The Go documentation lists this as a prerequisite for the restricted DeepSeek model.
+6. Test GET /api/v1/models, a non-streaming message, a streaming message, and tool calls using a real Numes inference key.
+7. Deploy production only after the preview tests pass:
 
-6. Test the preview endpoints, then deploy production:
-
-   ```bash
+   ~~~bash
    npx vercel@latest deploy --prod
-   ```
+   ~~~
 
-`package.json` selects Node.js 26.x and ESM. Vercel's Node 26 runtime uses HTTP/2 by default for built-in `fetch` when the upstream supports it. Do not set `VERCEL_FETCH_DISABLE_H2=1` if you want HTTP/2 negotiation enabled.
+vercel.json explicitly enables Fluid Compute, a 300-second function duration, and Node.js request cancellation. The duration includes the time spent streaming. Vercel's Node.js 26 runtime uses the built-in fetch; HTTP/2 is negotiated by the runtime when supported by the upstream service.
 
-`vercel.json` explicitly enables Fluid Compute, sets a 300-second function duration, and enables Node.js request cancellation. The duration is the cross-plan-safe ceiling and includes time spent streaming. Client disconnects propagate through `request.signal` to cancel the upstream fetch. Pro/Enterprise deployments may raise the duration within their plan's supported limits if longer streams are required.
+## 9. Request size and local validation
 
-## 4. Endpoints
+- Default application request cap: 4 MiB, below Vercel's default 4.5 MiB inbound request limit.
+- MAX_REQUEST_BYTES can adjust the application cap but cannot exceed the configured Vercel platform limit.
+- Request JSON is buffered because the message protocol and model fields must be translated.
+- Streaming responses are returned as streams; the adapter parses and transforms SSE events incrementally rather than buffering the full completion.
+- Upstream requests use cache: no-store.
 
-- `GET /api/v1/models` — local Claude-compatible model catalog.
-- `GET /api/v1/models/{id}` — local model detail.
-- `POST /api/v1/messages` — authenticated OpenCode Go inference.
-- `POST /api/v1/messages/count_tokens` — returns 404; the optional upstream token-count route is not documented, so Claude Code can use its local estimate.
-- `HEAD /api/hello` — authenticated warm-up endpoint.
+Run local checks with Node.js 26:
 
-The rewrite also accepts the same routes without the `/api` prefix.
-
-## 5. Reasoning behavior
-
-Every inference request is rewritten to:
-
-```json
-{
-  "thinking": { "type": "enabled" },
-  "output_config": { "effort": "max" },
-  "model": "deepseek-v4.1-flash"
-}
-```
-
-Client-supplied lower or disabled settings are overwritten. If the upstream rejects the maximum-effort request, the gateway returns the upstream error; it does not retry with a lower effort.
-
-The gateway speaks Anthropic Messages to OpenCode Go. OpenCode documents that every text model is available through the other API formats, with Console translating when the model does not natively speak that protocol. DeepSeek V4.1 Flash is listed with OpenAI Chat Completions as its native API; the Anthropic route is therefore translated. DeepSeek uses `output_config.effort` on its Anthropic Messages API and `reasoning_effort` on its native OpenAI Chat Completions API. The public OpenCode documentation does not specify the exact mapping of this effort field through the translation layer. Confirm the effective setting with an authenticated Go integration test and provider-side usage/response evidence before treating provider-side effort as independently verified. DeepSeek also documents that a named-tool `tool_choice` requires non-thinking mode; if Claude Code sends that special form, the forced thinking configuration can produce an upstream 400. This gateway deliberately returns that error instead of silently disabling reasoning.
-
-## 6. Request size and streaming
-
-- Default application request cap: 4 MiB, below Vercel's default 4.5 MiB function request limit.
-- Vercel also limits ordinary non-streamed responses to 4.5 MiB; streamed responses avoid that response-body cap, which is why the upstream stream is returned directly.
-- Optional `MAX_REQUEST_BYTES` can raise the application cap, but Vercel's 20 MiB public-beta body support additionally requires Fluid Compute, Performance (4 GB) memory, and `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1` in the relevant deployment environment.
-- Request bodies are read and rewritten only because JSON fields must be changed.
-- Upstream response bodies are passed through as `ReadableStream` objects. The gateway does not parse or aggregate SSE chunks.
-- Cache-control headers and `fetch(..., { cache: "no-store" })` disable gateway caching.
-
-## 7. Local validation
-
-Run:
-
-```bash
+~~~bash
 npm test
-node --check api/gateway.js
-```
+npm run check
+~~~
 
-The tests use Node's built-in test runner and a mocked upstream; they do not consume an OpenCode Go key or make live provider requests.
+Tests use Node's built-in test runner and a mocked Numes API. They do not consume Numes credits, validate the API key against the live service, or verify a Vercel deployment. A real-key preview smoke test is still required.
