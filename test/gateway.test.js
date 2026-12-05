@@ -4,7 +4,7 @@ import { createGateway } from "../api/gateway.js";
 
 const ACCESS_TOKEN = "a".repeat(64);
 const API_KEY = "sk-test_numes_inference_key";
-const MODEL = "openai/gpt-6-luna";
+const MODEL = "deepseek/deepseek-v4.1-flash:free";
 const SESSION = "session-12345";
 const BASE = "https://gateway.test";
 const AUTH = {
@@ -29,7 +29,7 @@ function request(path, { method = "POST", headers = {}, body } = {}) {
 }
 function withModel(callback) {
   const prior = process.env.NUMES_MODEL;
-  process.env.NUMES_MODEL = MODEL;
+  delete process.env.NUMES_MODEL;
   return Promise.resolve().then(callback).finally(() => {
     if (prior === undefined) delete process.env.NUMES_MODEL;
     else process.env.NUMES_MODEL = prior;
@@ -323,28 +323,43 @@ test("Numes 401 and 429 errors become Anthropic error envelopes without leaking 
   assert.equal((await limitedResponse.json()).error.type, "rate_limit_error");
 });
 
-test("missing NUMES_MODEL and unsupported request blocks fail clearly before upstream calls", async () => {
-  const prior = process.env.NUMES_MODEL;
-  delete process.env.NUMES_MODEL;
+test("claude-fable-5-2 routes to the fixed Numes free model without NUMES_MODEL configuration", async () => withModel(async () => {
+  let sent;
+  const handler = makeGateway(async (_url, init) => {
+    sent = JSON.parse(init.body);
+    return Response.json({
+      id: "fable-default",
+      model: MODEL,
+      choices: [{ finish_reason: "stop", message: { role: "assistant", content: "ok" } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
+    });
+  });
+  const response = await handler(request("/v1/messages", {
+    headers: AUTH,
+    body: {
+      model: "claude-fable-5-2",
+      max_tokens: 10,
+      messages: [{ role: "user", content: "Hi" }],
+    },
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(sent.model, "deepseek/deepseek-v4.1-flash:free");
+  assert.equal((await response.json()).model, "claude-fable-5-2");
+}));
+
+test("unsupported Anthropic request blocks fail clearly before calling Numes", async () => withModel(async () => {
   let calls = 0;
   const handler = makeGateway(async () => { calls += 1; return Response.json({}); });
-  const missing = await handler(request("/v1/messages", {
+  const invalid = await handler(request("/v1/messages", {
     headers: AUTH,
-    body: { model: "claude-sonnet-5-5", messages: [{ role: "user", content: "Hi" }] },
+    body: {
+      model: "claude-sonnet-5-5",
+      messages: [{ role: "user", content: [{ type: "video" }] }],
+    },
   }));
-  assert.equal(missing.status, 400);
-  assert.match((await missing.text()), /NUMES_MODEL/);
-  if (prior !== undefined) process.env.NUMES_MODEL = prior;
-
-  await withModel(async () => {
-    const invalid = await handler(request("/v1/messages", {
-      headers: AUTH,
-      body: { model: "claude-sonnet-5-5", messages: [{ role: "user", content: [{ type: "video" }] }] },
-    }));
-    assert.equal(invalid.status, 400);
-  });
+  assert.equal(invalid.status, 400);
   assert.equal(calls, 0);
-});
+}));
 
 test("count_tokens remains an explicit local 404; warm-up remains HEAD-only", async () => {
   const handler = makeGateway(async () => { throw new Error("should not be called"); });
@@ -357,7 +372,7 @@ test("count_tokens remains an explicit local 404; warm-up remains HEAD-only", as
   assert.equal(wrong.headers.get("allow"), "HEAD");
 });
 
-test("all legacy Claude aliases map to the configured Numes model and remain unchanged in Anthropic responses", async () => withModel(async () => {
+test("all legacy Claude aliases map to the fixed Numes model and remain unchanged in Anthropic responses", async () => withModel(async () => {
   const calls = [];
   const handler = makeGateway(async (_url, init) => {
     const sent = JSON.parse(init.body);
@@ -379,5 +394,5 @@ test("all legacy Claude aliases map to the configured Numes model and remain unc
     const translated = await response.json();
     assert.equal(translated.model, alias, "the Anthropic response echoes the caller's alias");
   }
-  assert.deepEqual(calls, [MODEL, MODEL, MODEL], "all client aliases map to NUMES_MODEL upstream");
+  assert.deepEqual(calls, [MODEL, MODEL, MODEL], "all original aliases map to DeepSeek V4.1 Flash free upstream");
 }));
