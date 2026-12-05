@@ -21,7 +21,7 @@ Relevant contract details:
 - API base URL: https://api.numes.ai/api/v1
 - Inference credential: Authorization: Bearer <sk-...>
 - Chat route: POST /chat/completions
-- Model discovery: GET /models
+- Model discovery: GET /models (used to inspect Numes models when choosing NUMES_MODEL; not proxied through the Claude-facing model catalogue)
 - Model identifiers use canonical author/model names.
 - Reasoning effort is expressed as reasoning.effort; the integration requests max.
 - Session stickiness is supported through body session_id or X-Session-Id, with the body value taking precedence.
@@ -35,7 +35,7 @@ Relevant contract details:
 | Upstream target | Replaced OpenCode origin/path with Numes API origin and /api/v1/chat/completions |
 | Credentials | The client Numes inference key is forwarded as Authorization: Bearer; relay access token is never forwarded |
 | Model selection | Requires NUMES_MODEL to contain a canonical Numes author/model identifier; no upstream model is guessed |
-| Model discovery | Proxies GET /models with the client's inference key and adapts Numes models to Anthropic list/detail responses |
+| Model aliases | Preserves the exact existing local Claude Code aliases and display names: claude-fable-5-2 / Claude Fable 5.2, claude-sonnet-5-5 / Claude Sonnet 5.5, claude-opus-5-5 / Claude Opus 5.5. Model list/detail endpoints remain local and stable |
 | Request translation | Added api/numes-adapter.js to translate Anthropic system/messages/tools/tool-choice/sampling/structured-output fields to Numes Chat Completions |
 | Multimodal inputs | Maps text, supported image blocks, PDF document blocks, and base64 audio blocks to OpenAI-compatible content parts |
 | Tool interactions | Converts assistant tool_use blocks and user tool_result blocks to OpenAI function calls and tool messages |
@@ -56,7 +56,7 @@ Set the Vercel environment variable:
 NUMES_MODEL=author/model
 ~~~
 
-Choose a model ID returned by Numes GET /api/v1/models. The gateway intentionally does not select an arbitrary default.
+Choose a canonical Numes model ID from Numes GET /api/v1/models. The client-facing Claude model aliases do not change; all three existing aliases map to the one NUMES_MODEL value. The Anthropic response retains the alias originally sent by Claude Code.
 
 Before deployment, rotate ACCESS_HEADER_VALUE in api/gateway.js to a new 64-character hexadecimal relay token and configure the same value as the Claude Code custom header x-relay-access.
 
@@ -67,7 +67,8 @@ The Claude Code API key must be a Numes inference key (sk-...). Management keys 
 The following checks are represented by the repository's offline test suite:
 
 - Relay authentication and route gating
-- Numes model catalogue and model-detail translation
+- Stable original Claude alias catalogue and model-detail routes
+- Mapping of every original Claude alias to the configured Numes model, with the original alias retained in the Anthropic response
 - Anthropic-to-Numes request translation and the forced maximum reasoning effort
 - Tool-call and tool-result conversion
 - Image and PDF content conversion
@@ -80,7 +81,7 @@ The following checks are represented by the repository's offline test suite:
 
 The tests use mocked Numes responses and do not spend credits.
 
-**Execution limitation:** Tests and Node syntax checks have not been executed in this session because the available GitHub connector can write repository files but does not provide a checked-out local working tree or a Node.js shell in which to run npm test. The changes must therefore be treated as implemented but not locally verified.
+**CI verification:** GitHub Actions on Node.js 26.13.1 ran the offline test suite and JavaScript syntax checks successfully on the earlier Numes implementation. The subsequent alias-preservation changes add regression tests and must pass a new GitHub Actions run before being treated as verified.
 
 ## Remaining live verification
 
@@ -88,7 +89,7 @@ After configuring NUMES_MODEL and rotating the relay token:
 
 1. Run npm test and npm run check using Node.js 26.
 2. Deploy a Vercel Preview.
-3. Call GET /api/v1/models with the configured Numes inference key.
+3. Call GET /api/v1/models and verify that the exact original Claude alias IDs and display names are preserved.
 4. Send a non-streaming Claude Messages request and verify the Numes model selected in the request.
 5. Send a streaming request and verify Anthropic events, tool-call streaming, and final usage.
 6. Verify session affinity across two turns and confirm that reasoning text is not present in the client response.
