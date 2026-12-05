@@ -180,7 +180,7 @@ function requireAccessHeader(headers, accessToken = ACCESS_HEADER_VALUE) {
   }
 }
 
-const UPSTREAM_KEY_RE = /^sk-[\\x21-\\x7E]{5,509}$/;
+const UPSTREAM_KEY_RE = /^sk-[\x21-\x7E]{5,509}$/;
 
 function extractUpstreamKey(headers) {
   const bearer = /^Bearer\s+(\S+)$/i.exec((headers.get("authorization") ?? "").trim());
