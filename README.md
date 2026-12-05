@@ -22,7 +22,7 @@ Set the canonical model ID in the Vercel project:
 NUMES_MODEL=author/model
 ~~~
 
-Use an ID returned by Numes GET /api/v1/models, for example openai/gpt-6-luna. Do not use a client display alias, router alias, or provider-prefixed local model name. The configured NUMES_MODEL is the single upstream model used for all Anthropic model aliases sent by the client.
+Use an ID returned by Numes GET /api/v1/models, for example openai/gpt-6-luna. Do not use a client display alias, router alias, or provider-prefixed local model name. The configured NUMES_MODEL is the single upstream model used for all existing Claude Code model aliases. The aliases and display names exposed to Claude Code remain unchanged: claude-fable-5-2 (Claude Fable 5.2), claude-sonnet-5-5 (Claude Sonnet 5.5), and claude-opus-5-5 (Claude Opus 5.5). The original alias is echoed in the Anthropic response; only the upstream Numes request uses NUMES_MODEL.
 
 Numes API base URL: https://api.numes.ai/api/v1
 
@@ -69,7 +69,7 @@ The gateway forces reasoning.effort=max for every inference request. It does not
 
 Supported input content includes text, PNG/JPEG/GIF/WebP images, PDF documents, and base64 audio in supported formats. Unsupported Anthropic content-block types fail with a clear 400 response instead of silently dropping content. Tool calls and tool results are mapped to OpenAI function calls and tool messages. JSON structured output is mapped when the request contains an Anthropic JSON Schema format.
 
-The gateway keeps the client-facing /v1/messages route; it does not expose a raw OpenAI endpoint. GET /v1/models calls Numes using the client's inference key and adapts the returned catalogue to the Anthropic model-list format. A model detail request is resolved against that same Numes catalogue.
+The gateway keeps the client-facing Anthropic /v1/messages route; it does not expose a raw OpenAI endpoint. GET /v1/models returns the original local Claude alias catalogue, with the same IDs and display names as before this Numes integration. GET /v1/models/{id} resolves those same aliases locally and does not query Numes. Every known or legacy client model name is used as the Anthropic-facing alias, while inference is routed to the canonical model configured in NUMES_MODEL.
 
 ## 5. Session affinity
 
@@ -77,8 +77,8 @@ Numes supports session_id in the request body and X-Session-Id as a header; the 
 
 ## 6. Endpoints
 
-- GET /api/v1/models — authenticated Numes catalogue, adapted to Anthropic format.
-- GET /api/v1/models/{author}/{model} — one model from the Numes catalogue.
+- GET /api/v1/models — stable local Claude alias catalogue (same IDs and display names as the prior gateway).
+- GET /api/v1/models/{id} — one of the original Claude model aliases.
 - POST /api/v1/messages — authenticated Anthropic-to-Numes inference.
 - POST /api/v1/messages/count_tokens — returns 404; the gateway does not invent an upstream token count.
 - HEAD /api/hello — authenticated warm-up endpoint.
