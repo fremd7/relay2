@@ -258,7 +258,7 @@ test("valid Numes conversation roles system, developer, user, assistant, and too
     {
       role: "assistant",
       content: null,
-      tool_calls: [{ id: "call_compat", type: "function", function: { name: "lookup", arguments: "{\\"q\\":\\"x\\"}" } }],
+      tool_calls: [{ id: "call_compat", type: "function", function: { name: "lookup", arguments: JSON.stringify({ q: "x" }) } }],
     },
     { role: "tool", tool_call_id: "call_compat", content: "Tool result.", name: "lookup" },
   ]);
